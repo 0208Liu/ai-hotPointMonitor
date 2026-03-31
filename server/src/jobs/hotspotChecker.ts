@@ -11,6 +11,9 @@ import type { SearchResult } from '../types.js';
 // Twitter 层面已通过 since: 限制了时间范围，这里只做兜底
 const MAX_AGE_HOURS = 7 * 24; // 7天
 
+// “非常相关”的阈值：相关性分数达到或超过该值就触发邮件（在用户填写邮箱的情况下）
+const VERY_RELEVANT_RELEVANCE = 80;
+
 function filterByFreshness(results: SearchResult[]): SearchResult[] {
   const cutoff = new Date(Date.now() - MAX_AGE_HOURS * 3600 * 1000);
   return results.filter(item => {
@@ -37,7 +40,12 @@ function prioritizeResults(results: SearchResult[]): SearchResult[] {
   });
 }
 
-export async function runHotspotCheck(io: Server): Promise<void> {
+type HotspotCheckReason = 'manual' | 'scheduled'
+
+export async function runHotspotCheck(
+  io: Server,
+  reason: HotspotCheckReason = 'scheduled'
+): Promise<void> {
   console.log('🔍 Starting hotspot check...');
 
   // 获取所有激活的关键词
@@ -46,9 +54,34 @@ export async function runHotspotCheck(io: Server): Promise<void> {
   });
 
   if (keywords.length === 0) {
+    if (reason === 'manual') {
+      const title = '扫描完成：无激活监控词';
+      const content = `当前没有激活的监控关键词，无法执行热点检测。`;
+      await prisma.notification.create({
+        data: {
+          type: 'scan_complete',
+          title,
+          content,
+          hotspotId: null
+        }
+      });
+      io.emit('notification', {
+        type: 'scan_complete',
+        title,
+        content,
+        hotspotId: null
+      });
+    }
+
     console.log('No active keywords to monitor');
     return;
   }
+
+  // 用户在前端输入并保存的邮箱（Setting.NOTIFY_EMAIL）
+  // 未填写则为空，此时不发送邮件。
+  const notifyEmail = (await prisma.setting.findUnique({
+    where: { key: 'NOTIFY_EMAIL' }
+  }))?.value?.trim() || '';
 
   console.log(`Checking ${keywords.length} keywords...`);
 
@@ -229,9 +262,11 @@ export async function runHotspotCheck(io: Server): Promise<void> {
             importance: hotspot.importance
           });
 
-          // 邮件通知（仅对高重要级别）
-          if (['high', 'urgent'].includes(analysis.importance)) {
-            await sendHotspotEmail(hotspot);
+          // 邮件通知：满足“高重要”或“非常相关”，且用户填写了邮箱时才发送
+          const isImportantForEmail = ['high', 'urgent'].includes(hotspot.importance);
+          const isVeryRelevant = hotspot.relevance >= VERY_RELEVANT_RELEVANCE;
+          if (notifyEmail && (isImportantForEmail || isVeryRelevant)) {
+            await sendHotspotEmail(hotspot, notifyEmail);
           }
 
         } catch (error) {
@@ -248,4 +283,29 @@ export async function runHotspotCheck(io: Server): Promise<void> {
   }
 
   console.log(`\n✨ Hotspot check completed. Found ${newHotspotsCount} new hotspots.`);
+
+  // 仅手动触发时，才推送一次“扫描完成”通知（避免定时任务刷屏）。
+  if (reason === 'manual') {
+    const title =
+      newHotspotsCount > 0
+        ? `扫描完成：新增 ${newHotspotsCount} 条热点`
+        : '扫描完成：未发现新增热点';
+    const content = `本次检查包含 ${keywords.length} 个激活监控词。`;
+
+    await prisma.notification.create({
+      data: {
+        type: 'scan_complete',
+        title,
+        content,
+        hotspotId: null
+      }
+    });
+
+    io.emit('notification', {
+      type: 'scan_complete',
+      title,
+      content,
+      hotspotId: null
+    });
+  }
 }

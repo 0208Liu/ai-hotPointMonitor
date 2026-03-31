@@ -54,6 +54,13 @@ export interface NotificationEvent {
   importance?: string;
 }
 
+export interface ScanStatusEvent {
+  running: boolean;
+  startedAt?: string | null;
+  finishedAt?: string;
+  source?: 'manual' | 'scheduled';
+}
+
 export function onNewHotspot(callback: (hotspot: HotspotEvent) => void): () => void {
   const s = getSocket();
   s.on('hotspot:new', callback);
@@ -64,6 +71,12 @@ export function onNotification(callback: (notification: NotificationEvent) => vo
   const s = getSocket();
   s.on('notification', callback);
   return () => s.off('notification', callback);
+}
+
+export function onScanStatus(callback: (status: ScanStatusEvent) => void): () => void {
+  const s = getSocket();
+  s.on('scan:status', callback);
+  return () => s.off('scan:status', callback);
 }
 
 export function disconnectSocket(): void {

@@ -184,3 +184,6 @@ export const settingsApi = {
 // Manual trigger
 export const triggerHotspotCheck = () => 
   request<{ message: string }>('/check-hotspots', { method: 'POST' });
+
+export const getHotspotCheckStatus = () =>
+  request<{ running: boolean; startedAt: string | null }>('/check-hotspots/status');

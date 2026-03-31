@@ -48,8 +48,8 @@ AI 热点监控工具是一款基于 Express 5 + React 19 + OpenRouter + Socket.
 ### 1. 克隆并安装依赖
 
 ```bash
-git clone https://gitee.com/LiuLL0208/hotpoint-monitor.git
-cd hotpoint-monitor
+git clone https://github.com/0208Liu/ai-hotPointMonitor.git
+cd ai-hotPointMonitor
 
 # 后端
 cd server
@@ -74,7 +74,17 @@ cp server/.env.example server/.env
 OPENROUTER_API_KEY=sk-or-v1-你的key
 # Twitter API Key（可选）
 TWITTER_API_KEY=你的key
+
+# 邮件发件配置（可选，若要邮件通知则必填）
+SMTP_HOST=smtp.qq.com
+SMTP_PORT=465
+SMTP_SECURE=true
+SMTP_USER=你的邮箱@qq.com
+SMTP_PASS=你的邮箱SMTP授权码
 ```
+
+> 邮件通知收件人不再写死在 `.env`。请在前端通知面板中填写并保存收件邮箱。  
+> 若收件邮箱为空，系统不会发送邮件。
 
 ### 3. 启动服务（两个终端）
 
@@ -87,6 +97,15 @@ cd client && npm run dev
 ```
 
 访问 **http://localhost:5173** ，输入关键词即可开始监控热点 🔥
+
+### 扫描与邮件通知规则（重要）
+
+- `立即扫描` 触发的是后台任务；任务完成后通过 WebSocket 推送 `scan_complete` 通知
+- 同一时刻只允许一个手动扫描任务，重复点击会提示“正在扫描中”
+- 仅当收件邮箱已填写，且新增热点满足以下任一条件时发送邮件：
+  - 重要性为 `high` 或 `urgent`
+  - 相关性分数 `>= 80`
+- 如果你停用/删除了全部监控词，前端会自动退出“扫描中”状态
 
 | 服务 | 地址 |
 |------|------|

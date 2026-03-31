@@ -9,10 +9,10 @@ import {
   ChevronDown, ChevronUp, ChevronsUpDown, ThermometerSun, FileText
 } from 'lucide-react';
 import { 
-  keywordsApi, hotspotsApi, notificationsApi, triggerHotspotCheck,
+  keywordsApi, hotspotsApi, notificationsApi, triggerHotspotCheck, settingsApi, getHotspotCheckStatus,
   type Keyword, type Hotspot, type Stats, type Notification
 } from './services/api';
-import { onNewHotspot, onNotification, subscribeToKeywords } from './services/socket';
+import { onNewHotspot, onNotification, onScanStatus, subscribeToKeywords } from './services/socket';
 import { cn } from './lib/utils';
 import { Spotlight } from './components/ui/spotlight';
 import { BackgroundBeams } from './components/ui/background-beams';
@@ -51,6 +51,8 @@ function App() {
   const [stats, setStats] = useState<Stats | null>(null);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
+  const [notifyEmail, setNotifyEmail] = useState('');
+  const [isSavingEmail, setIsSavingEmail] = useState(false);
   
   const [newKeyword, setNewKeyword] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -64,6 +66,7 @@ function App() {
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [searchResults, setSearchResults] = useState<Hotspot[]>([]);
+  const [scanTimeoutId, setScanTimeoutId] = useState<number | null>(null);
   // 展开/折叠状态
   const [expandedReasons, setExpandedReasons] = useState<Set<string>>(new Set());
   const [expandedContents, setExpandedContents] = useState<Set<string>>(new Set());
@@ -86,11 +89,12 @@ function App() {
       if (dashboardFilters.sortBy) filterParams.sortBy = dashboardFilters.sortBy;
       if (dashboardFilters.sortOrder) filterParams.sortOrder = dashboardFilters.sortOrder;
 
-      const [keywordsData, hotspotsData, statsData, notifData] = await Promise.all([
+      const [keywordsData, hotspotsData, statsData, notifData, settingsData] = await Promise.all([
         keywordsApi.getAll(),
         hotspotsApi.getAll(filterParams as any),
         hotspotsApi.getStats(),
-        notificationsApi.getAll({ limit: 20 })
+        notificationsApi.getAll({ limit: 20 }),
+        settingsApi.getAll()
       ]);
       setKeywords(keywordsData);
       setHotspots(hotspotsData.data);
@@ -98,18 +102,28 @@ function App() {
       setStats(statsData);
       setNotifications(notifData.data);
       setUnreadCount(notifData.unreadCount);
+      setNotifyEmail(settingsData.NOTIFY_EMAIL || '');
+      const checkStatus = await getHotspotCheckStatus();
+      setIsChecking(checkStatus.running);
 
       // 订阅关键词
       const activeKeywords = keywordsData.filter(k => k.isActive).map(k => k.text);
       if (activeKeywords.length > 0) {
         subscribeToKeywords(activeKeywords);
+      } else {
+        // 没有激活关键词时，不应该让按钮一直停在“扫描中”。
+        setIsChecking(false);
+        if (scanTimeoutId) {
+          window.clearTimeout(scanTimeoutId);
+          setScanTimeoutId(null);
+        }
       }
     } catch (error) {
       console.error('Failed to load data:', error);
     } finally {
       setIsLoading(false);
     }
-  }, [dashboardFilters, currentPage]);
+  }, [dashboardFilters, currentPage, scanTimeoutId]);
 
   // 当筛选条件变化时重置页码
   useEffect(() => {
@@ -128,15 +142,39 @@ function App() {
       loadData();
     });
 
-    const unsubNotif = onNotification(() => {
+    const unsubNotif = onNotification((notification) => {
       setUnreadCount(prev => prev + 1);
+
+      // 仅在“扫描完成”时刷新通知列表并给用户明确反馈。
+      if (notification.type === 'scan_complete') {
+        setIsChecking(false);
+        if (scanTimeoutId) {
+          window.clearTimeout(scanTimeoutId);
+          setScanTimeoutId(null);
+        }
+        showToast(notification.title || '扫描完成', 'success');
+        loadData();
+      }
+    });
+
+    const unsubScanStatus = onScanStatus((status) => {
+      if (status.running) {
+        setIsChecking(true);
+      } else {
+        setIsChecking(false);
+        if (scanTimeoutId) {
+          window.clearTimeout(scanTimeoutId);
+          setScanTimeoutId(null);
+        }
+      }
     });
 
     return () => {
       unsubHotspot();
       unsubNotif();
+      unsubScanStatus();
     };
-  }, [loadData]);
+  }, [loadData, scanTimeoutId]);
 
   const showToast = (message: string, type: 'success' | 'error') => {
     setToast({ message, type });
@@ -163,7 +201,17 @@ function App() {
   const handleDeleteKeyword = async (id: string) => {
     try {
       await keywordsApi.delete(id);
-      setKeywords(prev => prev.filter(k => k.id !== id));
+      setKeywords(prev => {
+        const next = prev.filter(k => k.id !== id);
+        if (next.filter(k => k.isActive).length === 0) {
+          setIsChecking(false);
+          if (scanTimeoutId) {
+            window.clearTimeout(scanTimeoutId);
+            setScanTimeoutId(null);
+          }
+        }
+        return next;
+      });
       showToast('关键词已删除', 'success');
     } catch (error) {
       showToast('删除失败', 'error');
@@ -174,7 +222,17 @@ function App() {
   const handleToggleKeyword = async (id: string) => {
     try {
       const updated = await keywordsApi.toggle(id);
-      setKeywords(prev => prev.map(k => k.id === id ? updated : k));
+      setKeywords(prev => {
+        const next = prev.map(k => k.id === id ? updated : k);
+        if (next.filter(k => k.isActive).length === 0) {
+          setIsChecking(false);
+          if (scanTimeoutId) {
+            window.clearTimeout(scanTimeoutId);
+            setScanTimeoutId(null);
+          }
+        }
+        return next;
+      });
     } catch (error) {
       showToast('操作失败', 'error');
     }
@@ -199,14 +257,40 @@ function App() {
 
   // 手动触发检查
   const handleManualCheck = async () => {
+    if (isChecking) {
+      showToast('正在扫描中，重复点击已忽略', 'success');
+      return;
+    }
+
     setIsChecking(true);
     try {
       await triggerHotspotCheck();
-      showToast('热点检查已触发', 'success');
-      setTimeout(loadData, 5000);
-    } catch (error) {
+      showToast('已开始扫描，完成后会自动通知', 'success');
+      // 扫描完成会由 WebSocket（type: scan_complete）推送。
+      // 兜底：如果通知异常丢失，2 分钟后自动恢复按钮状态。
+      const timeout = window.setTimeout(() => {
+        setIsChecking(false);
+        setScanTimeoutId(null);
+      }, 120000);
+      setScanTimeoutId(timeout);
+    } catch (error: any) {
+      const errorMsg = error?.message || '';
+      if (errorMsg.includes('already running')) {
+        const status = await getHotspotCheckStatus().catch(() => ({ running: false, startedAt: null }));
+        if (status.running) {
+          showToast('已有扫描任务进行中，请稍后', 'success');
+          setIsChecking(true);
+        } else {
+          setIsChecking(false);
+          showToast('当前没有进行中的扫描，请重试', 'error');
+        }
+        return;
+      }
+      if (scanTimeoutId) {
+        window.clearTimeout(scanTimeoutId);
+        setScanTimeoutId(null);
+      }
       showToast('触发失败', 'error');
-    } finally {
       setIsChecking(false);
     }
   };
@@ -219,6 +303,27 @@ function App() {
       setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
     } catch (error) {
       console.error('Failed to mark as read:', error);
+    }
+  };
+
+  const handleSaveEmail = async () => {
+    const trimmed = notifyEmail.trim();
+    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+    if (trimmed !== '' && !emailRegex.test(trimmed)) {
+      showToast('请输入正确的邮箱地址', 'error');
+      return;
+    }
+
+    setIsSavingEmail(true);
+    try {
+      await settingsApi.update({ NOTIFY_EMAIL: trimmed });
+      showToast(trimmed ? '邮件通知已开启' : '邮件通知已关闭', 'success');
+      await loadData();
+    } catch (error) {
+      showToast('保存邮箱失败', 'error');
+    } finally {
+      setIsSavingEmail(false);
     }
   };
 
@@ -432,6 +537,34 @@ function App() {
                             ))}
                           </div>
                         )}
+                      </div>
+
+                      <div className="p-4 border-t border-white/5">
+                        <p className="text-xs text-slate-400">邮件通知收件人</p>
+                        <p className="text-[11px] text-slate-600 mt-1">
+                          未填写邮箱将不发送邮件；仅当新增热点满足“重要性为 high/urgent”或“相关性 ≥ 80”时发送。
+                        </p>
+                        <div className="mt-3 flex gap-2">
+                          <input
+                            type="email"
+                            value={notifyEmail}
+                            onChange={(e) => setNotifyEmail(e.target.value)}
+                            placeholder="例如：xxx@example.com"
+                            className="flex-1 px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-white placeholder-slate-600 focus:outline-none focus:border-blue-500/50 focus:ring-2 focus:ring-blue-500/20 transition-all text-sm"
+                          />
+                          <button
+                            onClick={handleSaveEmail}
+                            disabled={isSavingEmail}
+                            className={cn(
+                              "px-3 py-2 rounded-xl text-sm font-medium transition-all whitespace-nowrap",
+                              isSavingEmail
+                                ? "bg-blue-500/20 text-blue-400 cursor-wait"
+                                : "bg-gradient-to-r from-blue-600 to-cyan-500 text-white hover:shadow-lg shadow-blue-500/25"
+                            )}
+                          >
+                            {isSavingEmail ? '保存中...' : '保存'}
+                          </button>
+                        </div>
                       </div>
                     </motion.div>
                   )}

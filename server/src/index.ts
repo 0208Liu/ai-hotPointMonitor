@@ -12,10 +12,12 @@ import settingsRouter from './routes/settings.js';
 import notificationsRouter from './routes/notifications.js';
 import { runHotspotCheck } from './jobs/hotspotChecker.js';
 
-dotenv.config();
+dotenv.config({ override: true });
 
 const app = express();
 const httpServer = createServer(app);
+let isManualCheckRunning = false;
+let manualCheckStartedAt: string | null = null;
 const io = new Server(httpServer, {
   cors: {
     origin: process.env.CLIENT_URL || 'http://localhost:5173',
@@ -40,12 +42,44 @@ app.get('/api/health', (req, res) => {
 
 // Manual trigger for hotspot check
 app.post('/api/check-hotspots', async (req, res) => {
-  try {
-    await runHotspotCheck(io);
-    res.json({ message: 'Hotspot check completed' });
-  } catch (error) {
-    res.status(500).json({ error: 'Failed to run hotspot check' });
+  if (isManualCheckRunning) {
+    return res.status(409).json({
+      error: 'A manual hotspot check is already running',
+      startedAt: manualCheckStartedAt
+    });
   }
+
+  isManualCheckRunning = true;
+  manualCheckStartedAt = new Date().toISOString();
+  io.emit('scan:status', {
+    running: true,
+    startedAt: manualCheckStartedAt,
+    source: 'manual'
+  });
+  void runHotspotCheck(io, 'manual')
+    .catch((error) => {
+      console.error('❌ Manual hotspot check failed:', error);
+    })
+    .finally(() => {
+      isManualCheckRunning = false;
+      io.emit('scan:status', {
+        running: false,
+        startedAt: manualCheckStartedAt,
+        finishedAt: new Date().toISOString(),
+        source: 'manual'
+      });
+      manualCheckStartedAt = null;
+    });
+
+  res.json({ message: 'Hotspot check started' });
+});
+
+// Query current manual scan status
+app.get('/api/check-hotspots/status', (req, res) => {
+  res.json({
+    running: isManualCheckRunning,
+    startedAt: manualCheckStartedAt
+  });
 });
 
 // WebSocket connection handling
@@ -70,7 +104,7 @@ io.on('connection', (socket) => {
 cron.schedule('*/30 * * * *', async () => {
   console.log('🔄 Running scheduled hotspot check...');
   try {
-    await runHotspotCheck(io);
+    await runHotspotCheck(io, 'scheduled');
     console.log('✅ Scheduled hotspot check completed');
   } catch (error) {
     console.error('❌ Scheduled hotspot check failed:', error);

@@ -36,10 +36,15 @@ function getTransporter(): any {
   return transporter;
 }
 
-export async function sendHotspotEmail(hotspot: Hotspot & { keyword?: { text: string } | null }): Promise<boolean> {
+export async function sendHotspotEmail(
+  hotspot: Hotspot & { keyword?: { text: string } | null },
+  toEmail?: string
+): Promise<boolean> {
   const mailer = getTransporter();
   
-  if (!mailer || !process.env.NOTIFY_EMAIL) {
+  // 收件人由前端用户输入（写入 Setting 表）提供；为空则不发送邮件。
+  // 这里仍然依赖 SMTP_* 环境变量完成邮件发送能力。
+  if (!mailer || !toEmail) {
     return false;
   }
 
@@ -55,7 +60,7 @@ export async function sendHotspotEmail(hotspot: Hotspot & { keyword?: { text: st
   try {
     await mailer.sendMail({
       from: process.env.SMTP_USER,
-      to: process.env.NOTIFY_EMAIL,
+      to: toEmail,
       subject: `${emoji} 热点监控: ${hotspot.title.slice(0, 50)}`,
       html: `
         <!DOCTYPE html>
